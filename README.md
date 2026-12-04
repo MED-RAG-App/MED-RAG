@@ -383,7 +383,7 @@ MED-RAG is developed for academic and technical demonstration of retrieval and s
 
 <div align="center">
 
-**MED-RAG — Evidence-grounded medical document question answering**  
+**MED-RAG — Evidence-grounded medical document question answering**
 Developed as an academic project.
 
 </div>
