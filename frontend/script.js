@@ -1,861 +1,484 @@
-const API = "http://127.0.0.1:8000";
-const PATIENT_ID = "demo_patient_001";   // must match ^[A-Za-z0-9_-]{1,64}$
-const MAX_FILE_MB = 15;                  // keep equal to MAX_FILE_SIZE_MB in backend/.env
-const STORAGE_KEY = "medrag_chat_history";
+const API_BASE_URL = "http://127.0.0.1:8001";
 
-let currentDocuments = [];
-let chatHistory = [];
-let currentChatId = null;
+const state = {
+    documents: [],
+    history: [],
+    busy: false
+};
 
-let lastAnswer = "";
-let lastQuestion = "";
+const elements = {
+    patientId: document.getElementById("patientId"),
+    fileInput: document.getElementById("fileInput"),
+    documents: document.getElementById("documents"),
+    documentCount: document.getElementById("documentCount"),
+    emptyDocuments: document.getElementById("emptyDocuments"),
+    uploadStatus: document.getElementById("uploadStatus"),
+    apiStatus: document.getElementById("apiStatus"),
+    chatMessages: document.getElementById("chatMessages"),
+    welcomeMessage: document.getElementById("welcomeMessage"),
+    question: document.getElementById("question"),
+    questionForm: document.getElementById("questionForm"),
+    sendBtn: document.getElementById("sendBtn"),
+    newChatBtn: document.getElementById("newChatBtn"),
+    themeBtn: document.getElementById("themeBtn")
+};
 
-// Sources are kept here so buttons can reference them by index
-// (avoids putting JSON with quotes inside inline onclick attributes).
-let sourceRegistry = [];
+function getPatientId() {
+    return elements.patientId.value.trim();
+}
 
-const suggestionPool = [
-    "What is the patient's age?",
-    "What are the symptoms?",
-    "What are the vital signs?",
-    "List the medications",
-    "Are there any allergies?",
-    "What is the diagnosis?",
-    "Summarize the documents",
-    "मरीज की उम्र कितनी है?",
-    "मरीज कौन सी दवाइयाँ ले रहा है?",
-    "ರೋಗಿಯ ವಯಸ್ಸು ಎಷ್ಟು?",
-    "ರೋಗಿಗೆ ಯಾವ ಔಷಧಿಗಳನ್ನು ನೀಡಲಾಗಿದೆ?"
-];
-
-document.addEventListener("DOMContentLoaded", () => {
-    loadHistory();
-    updateDocuments();
-    document.getElementById("question").focus();
-});
-
-
-/* =========================
-   HELPERS
-========================= */
+function validPatientId(value) {
+    return /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
 
 function escapeHTML(value) {
-    const div = document.createElement("div");
-    div.textContent = value ?? "";
-    return div.innerHTML;
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+    })[char]);
 }
 
-function formatAnswer(text) {
-    return escapeHTML(text)
-        .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-        .replace(/\n/g, "<br>");
+function setUploadStatus(message, isError = false) {
+    elements.uploadStatus.textContent = message;
+    elements.uploadStatus.style.color = isError ? "#d84b4b" : "#218d72";
 }
 
-async function readJson(response) {
+async function checkAPI() {
     try {
-        return await response.json();
-    } catch {
-        return {};
+        const response = await fetch(`${API_BASE_URL}/health`);
+        if (!response.ok) throw new Error("API unavailable");
+
+        const data = await response.json();
+
+        elements.apiStatus.innerHTML =
+            `<i></i> API Connected · ${escapeHTML(data.status)}`;
+    } catch (error) {
+        elements.apiStatus.textContent = "API Disconnected";
+        elements.apiStatus.style.color = "#d84b4b";
     }
 }
 
-function errorText(data, fallback) {
-    if (!data || data.detail === undefined) return fallback;
-    if (typeof data.detail === "string") return data.detail;
-    try {
-        return data.detail.map(d => d.msg).join("; ") || fallback;
-    } catch {
-        return fallback;
+function renderDocuments() {
+    elements.documents.innerHTML = "";
+
+    if (state.documents.length === 0) {
+        elements.documents.innerHTML =
+            '<p style="padding:12px;color:#8d95ad;font-size:12px;">No documents uploaded yet.</p>';
     }
+
+    state.documents.forEach(doc => {
+        const item = document.createElement("div");
+        item.className = "document-item";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = doc.selected;
+        checkbox.setAttribute("aria-label", `Select ${doc.filename}`);
+
+        checkbox.addEventListener("change", () => {
+            doc.selected = checkbox.checked;
+            updateDocumentCount();
+        });
+
+        const icon = document.createElement("div");
+        icon.className = "file-icon";
+        icon.textContent = doc.filename.split(".").pop().toUpperCase();
+
+        const name = document.createElement("div");
+        name.className = "document-name";
+
+        const title = document.createElement("b");
+        title.textContent = doc.filename;
+
+        const details = document.createElement("span");
+        details.textContent =
+            `${doc.pages} pages · ${doc.chunks} chunks`;
+
+        name.append(title, details);
+
+        const remove = document.createElement("button");
+        remove.className = "doc-remove";
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.title = "Remove from current selection";
+
+        remove.addEventListener("click", () => {
+            state.documents = state.documents.filter(
+                entry => entry.document_id !== doc.document_id
+            );
+            renderDocuments();
+        });
+
+        item.append(checkbox, icon, name, remove);
+        elements.documents.appendChild(item);
+    });
+
+    updateDocumentCount();
 }
 
-function getEl(id) {
-    return document.getElementById(id);
+function updateDocumentCount() {
+    const selected = state.documents.filter(doc => doc.selected).length;
+    elements.documentCount.textContent = `${selected} selected`;
 }
 
+async function uploadFiles(files) {
+    if (state.busy) return;
 
-/* =========================
-   FILE UPLOAD
-========================= */
+    const patientId = getPatientId();
 
-function openFilePicker() {
-    getEl("fileInput").click();
-}
-
-async function handleFiles(fileList) {
-
-    const files = Array.from(fileList || []);
-    getEl("fileInput").value = "";       // allow re-selecting the same file
+    if (!validPatientId(patientId)) {
+        setUploadStatus(
+            "Enter a valid patient ID using letters, numbers, underscore or hyphen.",
+            true
+        );
+        return;
+    }
 
     if (!files.length) return;
 
-    const validFiles = files.filter(file => {
+    const allowed = /\.(pdf|png|jpe?g|webp)$/i;
 
-        const isPdf =
-            file.type === "application/pdf" ||
-            file.name.toLowerCase().endsWith(".pdf");
-
-        if (!isPdf) {
-            alert(`${file.name}: only PDF files are supported.`);
-            return false;
+    for (const file of files) {
+        if (!allowed.test(file.name)) {
+            setUploadStatus(`Unsupported file: ${file.name}`, true);
+            return;
         }
 
-        if (file.size > MAX_FILE_MB * 1024 * 1024) {
-            alert(`${file.name} is larger than ${MAX_FILE_MB} MB.`);
-            return false;
-        }
-
-        return true;
-    });
-
-    if (!validFiles.length) return;
-
-    showUploading(validFiles);
-
-    const uploaded = [];
-    const failed = [];
-
-    for (const file of validFiles) {
-        try {
-            await uploadSingleFile(file);
-            uploaded.push(file);
-        } catch (error) {
-            console.error(error);
-            failed.push(`${file.name}: ${error.message || "upload failed"}`);
+        if (file.size > 15 * 1024 * 1024) {
+            setUploadStatus(`${file.name} exceeds the 15 MB limit.`, true);
+            return;
         }
     }
 
-    updateDocuments();
-
-    if (failed.length) {
-        alert("Some files could not be added:\n\n" + failed.join("\n"));
-    }
-
-    if (!uploaded.length) return;
-
-    getEl("welcome").style.display = "none";
-
-    if (!currentChatId) createCurrentChat();
-
-    saveCurrentChat();
-
-    addSystemMessage(
-        uploaded.length === 1
-            ? `${uploaded[0].name} is ready.`
-            : `${uploaded.length} documents are ready.`
-    );
-
-    getEl("question").focus();
-}
-
-async function uploadSingleFile(file) {
+    state.busy = true;
+    elements.sendBtn.disabled = true;
+    setUploadStatus("Uploading and processing documents...");
 
     const formData = new FormData();
-    formData.append("file", file);
-    formData.append("patient_id", PATIENT_ID);      // required by the backend
+    formData.append("patient_id", patientId);
 
-    let response;
+    for (const file of files) {
+        formData.append("files", file);
+    }
+
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), 300000);
 
     try {
-        response = await fetch(`${API}/upload-pdf`, {
+        const response = await fetch(`${API_BASE_URL}/upload-pdf`, {
             method: "POST",
-            body: formData
+            body: formData,
+            signal: controller.signal
         });
-    } catch {
-        throw new Error("Cannot reach the MED-RAG backend. Is it running on " + API + "?");
-    }
 
-    const data = await readJson(response);
-
-    if (!response.ok) {
-        throw new Error(errorText(data, `Upload failed (${response.status})`));
-    }
-
-    const documentData = {
-        name: file.name,
-        type: "application/pdf",
-        size: file.size,
-        pages: data.pages || 1,
-        ocr: false,
-        documentId: data.document_id || "",
-        url: URL.createObjectURL(file)
-    };
-
-    const existingIndex = currentDocuments.findIndex(doc => doc.name === file.name);
-
-    if (existingIndex >= 0) {
-        if (currentDocuments[existingIndex].url) {
-            URL.revokeObjectURL(currentDocuments[existingIndex].url);
+        let data = {};
+        try {
+            data = await response.json();
+        } catch (_jsonErr) {
+            data = {};
         }
-        currentDocuments[existingIndex] = documentData;
-    } else {
-        currentDocuments.push(documentData);
-    }
-}
-
-
-/* =========================
-   DOCUMENT LIST
-========================= */
-
-function showUploading(files) {
-
-    getEl("documents").innerHTML = files.map(file => `
-        <div class="document-item">
-            <div class="file-icon">...</div>
-            <div class="document-name">
-                <b>${escapeHTML(file.name)}</b>
-                <span>Reading and indexing document...</span>
-            </div>
-        </div>
-    `).join("");
-}
-
-function updateDocuments() {
-
-    const box = getEl("documents");
-
-    getEl("documentCount").textContent = currentDocuments.length;
-
-    if (!currentDocuments.length) {
-        box.innerHTML = "";
-        return;
-    }
-
-    box.innerHTML = currentDocuments.map((doc, index) => `
-        <div class="document-item">
-            <div class="file-icon">PDF</div>
-            <div class="document-name">
-                <b title="${escapeHTML(doc.name)}">${escapeHTML(doc.name)}</b>
-                <span>${doc.pages || 1} page${(doc.pages || 1) === 1 ? "" : "s"}</span>
-            </div>
-            <button class="doc-remove" onclick="removeDocument(${index})" title="Remove">×</button>
-        </div>
-    `).join("");
-}
-
-function removeDocument(index) {
-
-    const doc = currentDocuments[index];
-    if (!doc) return;
-
-    if (doc.url) URL.revokeObjectURL(doc.url);
-
-    currentDocuments.splice(index, 1);
-
-    updateDocuments();
-
-    if (!currentDocuments.length) {
-        getEl("welcome").style.display = "block";
-    }
-
-    saveCurrentChat();
-}
-
-function releaseDocumentUrls() {
-    currentDocuments.forEach(doc => {
-        if (doc.url) URL.revokeObjectURL(doc.url);
-    });
-}
-
-function documentsSnapshot() {
-    return currentDocuments.map(doc => ({
-        name: doc.name,
-        type: doc.type,
-        size: doc.size,
-        pages: doc.pages,
-        ocr: doc.ocr,
-        documentId: doc.documentId || ""
-    }));
-}
-
-
-/* =========================
-   CHAT CREATION / SAVING
-========================= */
-
-function createCurrentChat() {
-
-    if (!currentDocuments.length) return;
-
-    currentChatId =
-        "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2);
-
-    chatHistory.unshift({
-        id: currentChatId,
-        documents: documentsSnapshot(),
-        messages: [],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-    });
-
-    saveHistoryToStorage();
-    renderHistory();
-}
-
-function findCurrentChat() {
-    return chatHistory.find(item => item.id === currentChatId);
-}
-
-function saveCurrentChat() {
-
-    const chat = findCurrentChat();
-    if (!chat) return;
-
-    chat.documents = documentsSnapshot();
-    chat.updatedAt = new Date().toISOString();
-
-    saveHistoryToStorage();
-    renderHistory();
-}
-
-function saveMessage(role, text, sources = []) {
-
-    const chat = findCurrentChat();
-    if (!chat) return;
-
-    chat.messages.push({
-        role: role,
-        text: text,
-        sources: sources,
-        time: new Date().toISOString()
-    });
-
-    chat.updatedAt = new Date().toISOString();
-
-    saveHistoryToStorage();
-    renderHistory();
-}
-
-
-/* =========================
-   SEND QUESTION
-========================= */
-
-async function sendQuestion() {
-
-    const input = getEl("question");
-    const question = input.value.trim();
-
-    if (!question) return;
-
-    if (!currentDocuments.length) {
-        alert("Please upload at least one medical document first.");
-        return;
-    }
-
-    if (!currentChatId) createCurrentChat();
-
-    lastQuestion = question;
-
-    addUserMessage(question);
-    saveMessage("user", question);
-
-    input.value = "";
-    autoResize(input);
-
-    getEl("suggestions").innerHTML = "";
-
-    const loading = addLoadingMessage();
-    scrollChat();
-
-    try {
-
-        const documentIds = currentDocuments
-            .map(doc => doc.documentId)
-            .filter(Boolean);
-
-        const response = await fetch(`${API}/ask`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                question: question,
-                patient_id: PATIENT_ID,        // required by the backend
-                document_ids: documentIds      // limit search to the listed documents
-            })
-        });
-
-        const data = await readJson(response);
 
         if (!response.ok) {
-            throw new Error(errorText(data, `Question failed (${response.status})`));
+            const msg = typeof data.detail === "object" ? data.detail?.message : data.detail;
+            throw new Error(msg || `Upload request failed (HTTP ${response.status}).`);
         }
 
-        loading.remove();
+        let successCount = 0;
+        let failedCount = 0;
 
-        lastAnswer = data.answer || "";
+        for (const result of data.results || []) {
+            if (result.status === "success") {
+                successCount++;
 
-        const sources = data.sources || [];
-        const text = data.answer || "No answer was generated.";
+                if (!state.documents.some(
+                    doc => doc.document_id === result.document_id
+                )) {
+                    state.documents.push({
+                        filename: result.filename,
+                        storage_filename: result.storage_filename || null,
+                        document_id: result.document_id,
+                        patient_id: result.patient_id,
+                        pages: result.pages,
+                        chunks: result.chunks,
+                        selected: true
+                    });
+                }
+            } else {
+                failedCount++;
+                addSystemMessage(
+                    `Upload failed for ${result.filename}: ${result.error || "Unknown error"}`
+                );
+            }
+        }
 
-        addAIMessage(text, sources);
-        saveMessage("assistant", text, sources);
-        saveCurrentChat();
+        renderDocuments();
+
+        setUploadStatus(
+            `Upload completed: ${successCount} successful, ${failedCount} failed.`,
+            failedCount > 0 && successCount === 0
+        );
 
     } catch (error) {
-
-        loading.remove();
-        console.error(error);
-
-        const isNetwork = error instanceof TypeError;
-
-        addAIMessage(
-            isNetwork
-                ? "I couldn't reach the MED-RAG backend. Please check that it is running."
-                : `I couldn't get an answer: ${error.message}`,
-            []
-        );
+        const msg = error.name === "AbortError"
+            ? "Upload timed out while waiting for indexing."
+            : error.message;
+        setUploadStatus(msg, true);
+    } finally {
+        clearTimeout(timerId);
+        state.busy = false;
+        elements.sendBtn.disabled = false;
+        elements.fileInput.value = "";
     }
 }
 
-
-/* =========================
-   MESSAGES
-========================= */
-
-function addUserMessage(text) {
+function addUserMessage(message) {
+    elements.welcomeMessage?.remove();
 
     const row = document.createElement("div");
     row.className = "message-row user";
-    row.innerHTML = `<div class="user-bubble">${escapeHTML(text)}</div>`;
 
-    getEl("messages").appendChild(row);
-    scrollToMessage(row);
+    const bubble = document.createElement("div");
+    bubble.className = "user-bubble";
+    bubble.textContent = message;
+
+    row.appendChild(bubble);
+    elements.chatMessages.appendChild(row);
+    row.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
-function addLoadingMessage() {
-
-    const row = document.createElement("div");
-    row.className = "ai-row";
-    row.innerHTML = `
-        <div class="ai-avatar">✦</div>
-        <div class="ai-card"><p>Reading your documents...</p></div>
-    `;
-
-    getEl("messages").appendChild(row);
-    scrollToMessage(row);
-
-    return row;
-}
-
-function addAIMessage(answer, sources) {
+function addSystemMessage(message) {
+    elements.welcomeMessage?.remove();
 
     const row = document.createElement("div");
     row.className = "ai-row";
 
-    const uniqueSources = [];
-    const seen = new Set();
+    const card = document.createElement("div");
+    card.className = "ai-card";
 
-    (sources || []).forEach(source => {
-        const key = `${source.filename}|${source.page}`;
-        if (!seen.has(key)) {
-            seen.add(key);
-            uniqueSources.push(source);
+    const paragraph = document.createElement("p");
+    paragraph.textContent = message;
+
+    card.appendChild(paragraph);
+    row.appendChild(card);
+    elements.chatMessages.appendChild(row);
+}
+
+function addAssistantMessage(data) {
+    const row = document.createElement("div");
+    row.className = "ai-row";
+
+    const avatar = document.createElement("div");
+    avatar.className = "ai-avatar";
+    avatar.textContent = "✦";
+
+    const card = document.createElement("div");
+    card.className = "ai-card";
+
+    const answer = document.createElement("p");
+    answer.textContent = data.answer || "No answer was returned.";
+
+    card.appendChild(answer);
+
+    const metadata = document.createElement("p");
+    metadata.style.cssText =
+        "margin-top:10px;font-size:11px;color:#8992aa;";
+
+    if (data.abstained) {
+        const reason = data.reason ? ` (${data.reason})` : "";
+        metadata.textContent = `MODE C · No supported answer generated${reason}`;
+    } else {
+        let modeLabel = "MODE A · AI-generated answer";
+        if (data.demo_fallback || data.answer_mode === "extracted_evidence") {
+            modeLabel = "MODE B · Evidence-only fallback (AI unavailable)";
+        } else if (data.answer_mode === "local_llm") {
+            modeLabel = `MODE A · Local LLM (${data.provider || "local"})`;
         }
-    });
-
-    const buttons = uniqueSources.map(source => {
-        const idx = sourceRegistry.push(source) - 1;
-        return `
-            <button type="button" class="source-btn" onclick="showSourceByIndex(${idx})">
-                ${escapeHTML(source.filename)} • Page ${source.page || 1}
-            </button>`;
-    }).join("");
-
-    const sourceHTML = uniqueSources.length
-        ? `<div class="sources"><span class="sources-label">Sources:</span>${buttons}</div>`
-        : "";
-
-    row.innerHTML = `
-        <div class="ai-avatar">✦</div>
-        <div class="ai-card">
-            <p>${formatAnswer(answer)}</p>
-            ${sourceHTML}
-        </div>
-    `;
-
-    getEl("messages").appendChild(row);
-    scrollToMessage(row);
-}
-
-function addSystemMessage(text) {
-
-    const row = document.createElement("div");
-    row.className = "ai-row";
-    row.innerHTML = `
-        <div class="ai-avatar">✦</div>
-        <div class="ai-card"><p>${escapeHTML(text)}</p></div>
-    `;
-
-    getEl("messages").appendChild(row);
-    scrollToMessage(row);
-}
-
-
-/* =========================
-   SCROLL
-========================= */
-
-function scrollChat() {
-
-    const chat = getEl("chatScroll");
-
-    requestAnimationFrame(() => {
-        chat.scrollTo({ top: chat.scrollHeight, behavior: "smooth" });
-    });
-}
-
-function scrollToMessage(element) {
-
-    requestAnimationFrame(() => {
-        element.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-}
-
-
-/* =========================
-   RECENT CHAT HISTORY
-========================= */
-
-function saveHistoryToStorage() {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(chatHistory));
-    } catch (error) {
-        console.warn("Could not save chat history", error);
-    }
-}
-
-function loadHistory() {
-
-    try {
-        chatHistory = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-    } catch {
-        chatHistory = [];
+        metadata.textContent =
+            `${modeLabel} · ` +
+            `Language: ${data.language || "Not specified"} · ` +
+            `Citation validation: ${data.citations_valid ? "Valid page reference found" : "No validated page citation returned"}`;
     }
 
-    renderHistory();
+    card.appendChild(metadata);
+
+    if (Array.isArray(data.sources) && data.sources.length) {
+        const sources = document.createElement("div");
+        sources.className = "sources";
+
+        const label = document.createElement("span");
+        label.className = "sources-label";
+        label.textContent = "Sources:";
+
+        sources.appendChild(label);
+
+        data.sources.forEach(source => {
+            const button = document.createElement("button");
+            button.className = "source-btn";
+            button.type = "button";
+            button.textContent =
+                `${source.filename || "Document"} · Page ${source.page}`;
+
+            button.addEventListener("click", () => {
+                addSystemMessage(
+                    `Source: ${source.filename || "Document"}\n` +
+                    `Document ID: ${source.document_id || "Unknown"}\n` +
+                    `Page: ${source.page}\n` +
+                    `Relevance score: ${source.score ?? "Not available"}\n\n` +
+                    `${source.text || "No source text returned."}`
+                );
+            });
+
+            sources.appendChild(button);
+        });
+
+        card.appendChild(sources);
+    }
+
+    row.append(avatar, card);
+    elements.chatMessages.appendChild(row);
+    row.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
-function renderHistory() {
+async function askQuestion(question) {
+    if (state.busy) return;
 
-    const list = getEl("chatList");
+    const patientId = getPatientId();
 
-    if (!chatHistory.length) {
-        list.innerHTML = "";
+    if (!validPatientId(patientId)) {
+        addSystemMessage("Please enter a valid patient ID before asking a question.");
         return;
     }
 
-    const sorted = [...chatHistory].sort(
-        (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)
+    const selectedDocuments = state.documents.filter(
+        doc => doc.selected && doc.patient_id === patientId
     );
 
-    list.innerHTML = sorted.map(chat => {
-
-        const count = chat.messages ? chat.messages.length : 0;
-        const questionCount = Math.floor(count / 2);
-        const names = (chat.documents || []).map(doc => doc.name);
-
-        const title = names.length === 1
-            ? names[0]
-            : `${names.length} Medical Documents`;
-
-        return `
-            <div class="history-chat ${chat.id === currentChatId ? "active" : ""}">
-
-                <button type="button" class="history-open" onclick="openChat('${chat.id}')">
-                    <div class="history-title">
-                        <span class="history-icon">${names.length > 1 ? "📚" : "📄"}</span>
-                        <span class="history-name" title="${escapeHTML(title)}">${escapeHTML(title)}</span>
-                    </div>
-                    <div class="history-meta">
-                        ${questionCount} question${questionCount === 1 ? "" : "s"}
-                    </div>
-                </button>
-
-                <button type="button" class="history-delete"
-                        onclick="deleteChat(event, '${chat.id}')" title="Delete chat">⋮</button>
-
-            </div>
-        `;
-    }).join("");
-}
-
-function openChat(chatId) {
-
-    const chat = chatHistory.find(item => item.id === chatId);
-    if (!chat) return;
-
-    currentChatId = chat.id;
-
-    releaseDocumentUrls();
-    currentDocuments = [];
-
-    (chat.documents || []).forEach(doc => {
-        currentDocuments.push({
-            name: doc.name,
-            type: doc.type,
-            size: doc.size,
-            pages: doc.pages || 1,
-            ocr: doc.ocr || false,
-            url: null,
-            documentId: doc.documentId || ""
-        });
-    });
-
-    updateDocuments();
-
-    getEl("messages").innerHTML = "";
-    getEl("welcome").style.display = "none";
-
-    (chat.messages || []).forEach(message => {
-        if (message.role === "user") {
-            addUserMessage(message.text);
-        } else {
-            addAIMessage(message.text, message.sources || []);
-        }
-    });
-
-    renderHistory();
-
-    requestAnimationFrame(() => {
-        const chatScroll = getEl("chatScroll");
-        chatScroll.scrollTop = chatScroll.scrollHeight;
-    });
-}
-
-function deleteChat(event, chatId) {
-
-    event.stopPropagation();
-
-    const chat = chatHistory.find(item => item.id === chatId);
-    if (!chat) return;
-
-    const names = (chat.documents || []).map(doc => doc.name).join(", ");
-
-    if (!confirm(`Delete this conversation?\n\n${names}`)) return;
-
-    chatHistory = chatHistory.filter(item => item.id !== chatId);
-    saveHistoryToStorage();
-
-    if (currentChatId === chatId) {
-
-        currentChatId = null;
-
-        releaseDocumentUrls();
-        currentDocuments = [];
-
-        getEl("messages").innerHTML = "";
-        getEl("welcome").style.display = "block";
-
-        updateDocuments();
-    }
-
-    renderHistory();
-}
-
-function clearHistory() {
-
-    if (!chatHistory.length) return;
-    if (!confirm("Delete all recent chat history?")) return;
-
-    chatHistory = [];
-    localStorage.removeItem(STORAGE_KEY);
-
-    renderHistory();
-}
-
-function newChat() {
-
-    releaseDocumentUrls();
-
-    currentDocuments = [];
-    currentChatId = null;
-    lastAnswer = "";
-    lastQuestion = "";
-
-    getEl("messages").innerHTML = "";
-    getEl("question").value = "";
-    getEl("suggestions").innerHTML = "";
-    getEl("welcome").style.display = "block";
-
-    updateDocuments();
-    renderHistory();
-
-    getEl("question").focus();
-}
-
-function clearCurrentChat() {
-
-    const chat = findCurrentChat();
-    if (!chat) return;
-
-    chat.messages = [];
-    chat.updatedAt = new Date().toISOString();
-
-    getEl("messages").innerHTML = "";
-    getEl("question").value = "";
-
-    saveHistoryToStorage();
-    renderHistory();
-}
-
-
-/* =========================
-   SOURCE PREVIEW
-========================= */
-
-function showSourceByIndex(index) {
-    const source = sourceRegistry[index];
-    if (source) showSource(source);
-}
-
-function showSource(source) {
-
-    const doc = currentDocuments.find(item => item.name === source.filename);
-
-    getEl("sourceTitle").textContent = source.filename;
-    getEl("sourcePage").textContent = `Page ${source.page || 1}`;
-    getEl("sourceText").textContent = source.text || "No extracted text available.";
-
-    const preview = getEl("preview");
-    preview.innerHTML = "";
-
-    if (!doc || !doc.url) {
-
-        const note = document.createElement("div");
-        note.style.cssText = "padding:40px;text-align:center;color:#7b849d;";
-        note.textContent = "Upload this document again to preview the original page.";
-        preview.appendChild(note);
-
-    } else {
-
-        const iframe = document.createElement("iframe");
-        iframe.src = `${doc.url}#page=${source.page || 1}`;
-        iframe.title = "Document page preview";
-        preview.appendChild(iframe);
-    }
-
-    getEl("sourceModal").classList.add("open");
-}
-
-function closeSource(event) {
-
-    const modal = getEl("sourceModal");
-
-    if (event && event.target !== modal) return;
-
-    modal.classList.remove("open");
-}
-
-
-/* =========================
-   SUGGESTIONS
-========================= */
-
-function handleTyping() {
-
-    const input = getEl("question");
-    const box = getEl("suggestions");
-
-    autoResize(input);
-
-    const value = input.value.trim().toLowerCase();
-
-    if (!value) {
-        box.innerHTML = "";
+    if (!selectedDocuments.length) {
+        addSystemMessage(
+            "Upload at least one document for this patient and select it before asking a question."
+        );
         return;
     }
 
-    const matches = suggestionPool
-        .filter(item => item.toLowerCase().includes(value))
-        .slice(0, 4);
+    state.busy = true;
+    elements.sendBtn.disabled = true;
 
-    box.innerHTML = "";
+    addUserMessage(question);
 
-    matches.forEach(item => {
+    const loading = document.createElement("div");
+    loading.className = "ai-row";
+    loading.id = "answerLoading";
+    loading.innerHTML =
+        '<div class="ai-avatar">✦</div><div class="ai-card"><p>Searching your selected documents...</p></div>';
 
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "suggestion";
-        button.textContent = item;
+    elements.chatMessages.appendChild(loading);
 
-        button.addEventListener("mousedown", event => event.preventDefault());
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), 120000);
 
-        button.addEventListener("click", event => {
-            event.preventDefault();
-            event.stopPropagation();
-            useSuggestion(item);
+    try {
+        const response = await fetch(`${API_BASE_URL}/ask`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+                question,
+                patient_id: patientId,
+                document_ids: selectedDocuments.map(doc => doc.document_id),
+                history: state.history.slice(-6)
+            })
         });
 
-        box.appendChild(button);
-    });
-}
+        let data = {};
+        try {
+            data = await response.json();
+        } catch (_jsonErr) {
+            data = {};
+        }
 
-function useSuggestion(text) {
+        if (!response.ok) {
+            const detailObj = typeof data.detail === "object" ? data.detail : null;
+            const msg = detailObj?.message || (typeof data.detail === "string" ? data.detail : null);
+            const prefix = detailObj?.mode_code === "MODE_D" ? "[Retrieval/Backend Error] " : "";
+            throw new Error(`${prefix}${msg || `Question request failed (HTTP ${response.status}).`}`);
+        }
 
-    const input = getEl("question");
+        addAssistantMessage(data);
+        state.history.push({ role: "user", content: question });
+        if (data.answer) {
+            state.history.push({ role: "assistant", content: String(data.answer).slice(0, 500) });
+        }
+        if (state.history.length > 8) {
+            state.history = state.history.slice(-8);
+        }
 
-    input.value = text;
-    autoResize(input);
-
-    getEl("suggestions").innerHTML = "";
-
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-}
-
-
-/* =========================
-   ENTER / SHIFT + ENTER
-========================= */
-
-function handleEnter(event) {
-
-    if (event.key !== "Enter") return;
-
-    // Do not send while an IME (Hindi/Kannada keyboard) is composing text
-    if (event.isComposing || event.keyCode === 229) return;
-
-    if (event.shiftKey) return;     // new line
-
-    event.preventDefault();
-    sendQuestion();
-}
-
-function autoResize(element) {
-    element.style.height = "auto";
-    element.style.height = Math.min(element.scrollHeight, 105) + "px";
-}
-
-
-/* =========================
-   SHARE
-========================= */
-
-function shareChat() {
-
-    const chat = findCurrentChat();
-    if (!chat) return;
-
-    const text = (chat.messages || [])
-        .map(message => {
-            const role = message.role === "user" ? "You" : "MedRAG";
-            return `${role}:\n${message.text}`;
-        })
-        .join("\n\n");
-
-    if (navigator.share) {
-        navigator.share({ title: "MedRAG conversation", text: text }).catch(() => {});
-    } else if (navigator.clipboard) {
-        navigator.clipboard.writeText(text).then(() => alert("Conversation copied."));
+    } catch (error) {
+        const msg = error.name === "AbortError"
+            ? "Request timed out while waiting for an answer."
+            : error.message;
+        addSystemMessage(`Unable to get an answer: ${msg}`);
+    } finally {
+        clearTimeout(timerId);
+        loading.remove();
+        state.busy = false;
+        elements.sendBtn.disabled = false;
     }
 }
 
+elements.fileInput.addEventListener("change", event => {
+    uploadFiles(Array.from(event.target.files || []));
+});
 
-/* =========================
-   THEME
-========================= */
+elements.questionForm.addEventListener("submit", event => {
+    event.preventDefault();
 
-function changeTheme() {
+    const question = elements.question.value.trim();
+    if (!question) return;
+
+    elements.question.value = "";
+    askQuestion(question);
+});
+
+document.querySelectorAll(".suggestion").forEach(button => {
+    button.addEventListener("click", () => {
+        elements.question.value = button.dataset.question || "";
+        elements.question.focus();
+    });
+});
+
+elements.newChatBtn.addEventListener("click", () => {
+    state.history = [];
+    elements.chatMessages.innerHTML = `
+        <div class="welcome" id="welcomeMessage">
+            <img src="logo.png" alt="">
+            <h2>Welcome to MED-RAG</h2>
+            <p>Ask a new question about your selected medical documents.</p>
+        </div>
+    `;
+    elements.question.value = "";
+});
+
+elements.themeBtn.addEventListener("click", () => {
     document.body.classList.toggle("dark");
-}
+});
+
+elements.patientId.addEventListener("change", () => {
+    const patientId = getPatientId();
+
+    if (state.documents.some(doc => doc.patient_id !== patientId)) {
+        state.documents = [];
+        state.history = [];
+        renderDocuments();
+        setUploadStatus(
+            "Patient ID changed. Upload the documents for this patient workspace again."
+        );
+    }
+});
+
+checkAPI();
+renderDocuments();

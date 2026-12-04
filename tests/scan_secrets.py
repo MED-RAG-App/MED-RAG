@@ -5,7 +5,7 @@ Run from the project root:  python tests/scan_secrets.py
 import os, re, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SKIP_DIRS = {"venv", ".venv", "node_modules", "__pycache__", ".git", "uploads", "results"}
+SKIP_DIRS = {"venv", ".venv", "venv312", "node_modules", "__pycache__", ".git", "uploads", "results"}
 PATTERNS = {
     "Google/Gemini key": r"AIza[0-9A-Za-z_\-]{30,}",
     "Generic long token assigned": r"(?i)(api[_-]?key|secret|token|password)\s*[=:]\s*['\"][A-Za-z0-9_\-\.]{20,}['\"]",

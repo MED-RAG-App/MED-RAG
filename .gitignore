@@ -8,3 +8,14 @@ __pycache__/
 backend/uploads/
 tests/results/
 .DS_Store
+# Local Python environment
+backend/venv312/
+# Local medical documents and datasets
+uploads/
+evaluation_pdfs/
+extra_test_pdfs_from_master_check/
+training_data/
+# Generated evaluation output
+t5_evaluation_results.csv
+# macOS files
+.DS_Store

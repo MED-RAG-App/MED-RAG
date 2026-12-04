@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MED-RAG | Medical Document Assistant</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+
+    <aside class="sidebar">
+        <div class="brand">
+            <img src="logo.png" alt="MED-RAG logo">
+            <div>
+                <strong>MED<span>-RAG</span></strong>
+                <small>Medical Document Assistant</small>
+            </div>
+        </div>
+
+        <button class="new-chat" id="newChatBtn">+ New conversation</button>
+
+        <div class="recent-title">
+            <span>WORKSPACE</span>
+        </div>
+
+        <div class="chat-list">
+            <div class="history-chat active">
+                <button class="history-open" type="button">
+                    <div class="history-title">
+                        <span class="history-icon">💬</span>
+                        <span class="history-name">Current conversation</span>
+                    </div>
+                    <div class="history-meta">Document question answering</div>
+                </button>
+            </div>
+        </div>
+
+        <div class="sidebar-bottom">
+            <div class="mini-help">
+                <b>About MED-RAG</b>
+                <span>Ask questions about uploaded medical documents. Answers are intended for document understanding, not medical diagnosis.</span>
+            </div>
+        </div>
+    </aside>
+
+    <main class="main">
+
+        <header class="topbar">
+            <div>
+                <div class="eyebrow">DOCUMENT INTELLIGENCE</div>
+                <h1>Medical <span>Assistant</span></h1>
+                <p>Upload medical documents and ask questions in English, Hindi or Kannada.</p>
+            </div>
+
+            <div class="top-actions">
+                <div class="status" id="apiStatus">
+                    <i></i> Checking API...
+                </div>
+                <button class="icon-btn" id="themeBtn" title="Toggle dark mode">◐</button>
+            </div>
+        </header>
+
+        <section class="workspace">
+
+            <div class="patient-panel" style="margin-bottom:15px;">
+                <label for="patientId" style="display:block;font-weight:700;font-size:13px;margin-bottom:7px;">
+                    Patient workspace ID
+                </label>
+                <input
+                    id="patientId"
+                    type="text"
+                    maxlength="64"
+                    value="demo_patient_001"
+                    placeholder="Enter patient ID"
+                    style="width:100%;max-width:420px;padding:11px;border:1px solid #dfe4f0;border-radius:10px;"
+                >
+                <small style="display:block;margin-top:5px;color:#8a92ad;">
+                    Use the same ID when uploading documents and asking questions.
+                </small>
+            </div>
+
+            <div class="upload-row">
+
+                <label class="upload-card" for="fileInput">
+                    <div class="upload-icon">↑</div>
+                    <b>Upload medical documents</b>
+                    <span>Select PDF or image files</span>
+                    <em>Choose files</em>
+                    <small>PDF, PNG, JPG, JPEG, WEBP · Maximum 15 MB per file</small>
+                </label>
+
+                <div class="documents-card">
+                    <div class="card-title">
+                        <b>Uploaded documents</b>
+                        <span id="documentCount">0 selected</span>
+                    </div>
+                    <div id="documents">
+                        <p id="emptyDocuments" style="padding:12px;color:#8d95ad;font-size:12px;">
+                            No documents uploaded yet.
+                        </p>
+                    </div>
+                </div>
+
+            </div>
+
+            <input
+                type="file"
+                id="fileInput"
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                multiple
+                hidden
+            >
+
+            <div id="uploadStatus" role="status" style="margin-top:10px;font-size:12px;"></div>
+
+            <section class="chat-shell">
+
+                <div class="chat-scroll" id="chatMessages" aria-live="polite">
+
+                    <div class="welcome" id="welcomeMessage">
+                        <img src="logo.png" alt="">
+                        <h2>Welcome to MED-RAG</h2>
+                        <p>Upload a medical document and ask a question about its contents.</p>
+                        <p style="margin-top:12px;">You can ask questions in English, Hindi or Kannada.</p>
+                    </div>
+
+                </div>
+
+            </section>
+
+        </section>
+
+        <div class="composer-wrap">
+
+            <div class="suggestions" id="suggestions">
+                <button class="suggestion" data-question="Summarize this medical report.">Summarize report</button>
+                <button class="suggestion" data-question="What are the laboratory test results?">Laboratory results</button>
+                <button class="suggestion" data-question="What medications are mentioned in this document?">Medications</button>
+            </div>
+
+            <form class="composer" id="questionForm">
+                <textarea
+                    id="question"
+                    rows="1"
+                    maxlength="2000"
+                    placeholder="Ask a question about your uploaded documents..."
+                    required
+                ></textarea>
+                <button class="send-btn" id="sendBtn" type="submit" title="Send question">➤</button>
+            </form>
+
+            <div class="composer-footer">
+                <span>MED-RAG · Evidence-based document question answering</span>
+                <span>Not a substitute for professional medical advice</span>
+            </div>
+
+        </div>
+
+    </main>
+</div>
+
+<script src="script_integrated.js"></script>
+</body>
+</html>
